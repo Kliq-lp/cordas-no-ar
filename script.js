@@ -1,5 +1,5 @@
-// Cordas no Ar v2 — pinch nas duas mãos CRIA a corda e ela FICA FIXA NO AR.
-// Depois é só tocar a corda com qualquer dedo pra dedilhar. Sem menu, só câmera.
+// Cordas no Ar v3 — UMA mão cria a linha: junta polegar+indicador e ESTICA.
+// A linha acompanha o esticamento e FICA FIXA NO AR. Depois toca nela pra dedilhar.
 const video = document.getElementById('camera');
 const canvas = document.getElementById('tela');
 const ctx = canvas.getContext('2d', { alpha: true });
@@ -83,8 +83,6 @@ let maos = [], maosVistas = 0;
 let ultimaNota = null;
 // cordas FIXAS no ar: âncoras congeladas {a,b} em px da tela
 const cordas = []; window.__cordas = cordas; // gancho de QA // {a,b,cor,nota,vibra,fase,ultimoPluck,nasceu,lados:Map,perto:Map}
-let criando = null;      // {desde, amostrasA:[], amostrasB:[]} enquanto os 2 pinches seguram
-let criacaoArmada = true; // só cria de novo depois de soltar pelo menos um pinch
 let flashAte = 0;
 
 const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
@@ -109,6 +107,7 @@ function analisarMao(landmarks, anterior) {
   const pinch = anterior && anterior.pinch ? pinchDist < 0.72 : pinchDist < 0.52;
   return {
     pts, tamanho, pinch, pinchDist,
+    estado: anterior && anterior.estado ? anterior.estado : { fase: 'esperando' },
     pinchPt: { x: (pts[4].x + pts[8].x) / 2, y: (pts[4].y + pts[8].y) / 2 },
     pulso: pts[0],
   };
@@ -129,7 +128,7 @@ function media(pontos) {
   return { x: s.x / pontos.length, y: s.y / pontos.length };
 }
 function criarCorda(a, b, agora) {
-  if (dist(a, b) < Math.min(W, H) * 0.14) return; // curta demais = foi sem querer
+  if (dist(a, b) < Math.min(W, H) * 0.14) return false; // curta demais = foi sem querer
   const indice = cordas.length % 3;
   cordas.push({
     a: { ...a }, b: { ...b }, cor: CORES[indice],
@@ -140,9 +139,10 @@ function criarCorda(a, b, agora) {
   if (cordas.length > 3) cordas.shift(); // máximo 3: a mais antiga sai
   flashAte = agora + 180;
   apagarBtn.hidden = false;
-  mostrarHint('✨ corda criada! solte os dedos e toque nela pra tocar', 4200);
+  mostrarHint('✨ linha fixa no ar! toca nela com o dedo pra dedilhar', 4200);
   const c = cordas[cordas.length - 1];
   ultimaNota = c.nota; tocar(c.nota.freq, 0.5); // confirma com um toque suave
+  return true;
 }
 function dedilhar(c, forca, agora) {
   if (agora - c.ultimoPluck < 150) return;
@@ -161,7 +161,7 @@ const posAntDedo = new Map(); // velocidade das pontas
 function tocarCordas(agora) {
   for (const c of cordas) {
     if (agora - c.nasceu < 450) continue; // respiro pra soltar os dedos sem dedilhar
-    maos.forEach((mao, mi) => PONTAS.forEach(dedo => {
+    maos.forEach((mao, mi) => { if (mao.estado && mao.estado.fase === 'esticando') return; PONTAS.forEach(dedo => {
       const p = mao.pts[dedo], chave = mi + '-' + dedo;
       const ant = posAntDedo.get(chave);
       const vel = ant ? dist(p, ant) : 0; // px por frame
@@ -178,7 +178,7 @@ function tocarCordas(agora) {
       }
       if (lado) c.lados.set(chave, lado);
       c.perto.set(chave, d < 34);
-    }));
+    }); });
   }
   maos.forEach((mao, mi) => PONTAS.forEach(dedo => posAntDedo.set(mi + '-' + dedo, { ...mao.pts[dedo] })));
 }
@@ -208,7 +208,7 @@ function desenharEsqueleto(mao) {
   ctx.stroke();
   ctx.fillStyle = '#2bff5e';
   for (let i = 0; i < 21; i++) { ctx.beginPath(); ctx.arc(mao.pts[i].x, mao.pts[i].y, i === 4 || i === 8 ? 5.5 : 3.5, 0, 7); ctx.fill(); }
-  if (mao.pinch) {
+  if (mao.estado && mao.estado.fase !== 'esperando') {
     ctx.strokeStyle = 'rgba(255,255,255,0.95)'; ctx.lineWidth = 2.5;
     ctx.beginPath(); ctx.arc(mao.pinchPt.x, mao.pinchPt.y, 15, 0, 7); ctx.stroke();
     ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(mao.pinchPt.x, mao.pinchPt.y, 4, 0, 7); ctx.fill();
@@ -219,30 +219,52 @@ function desenharEsqueleto(mao) {
 function processar(agora) {
   ctx.clearRect(0, 0, W, H);
   if (DEMO) desenharFundoDemo();
-  const pinches = maos.filter(m => m.pinch);
-
-  // criação: os DOIS pinches segurando ~220ms congela a corda no ar
-  if (pinches.length === 2 && criacaoArmada) {
-    if (!criando) criando = { desde: agora, A: [], B: [] };
-    criando.A.push(pinches[0].pinchPt); criando.B.push(pinches[1].pinchPt);
-    // prévia tracejada seguindo os dedos enquanto segura
-    const a = pinches[0].pinchPt, b = pinches[1].pinchPt;
-    ctx.save(); ctx.setLineDash([10, 8]);
-    ctx.strokeStyle = 'rgba(255,255,255,0.85)'; ctx.lineWidth = 3; ctx.lineCap = 'round';
-    ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke(); ctx.restore();
-    const prog = Math.min(1, (agora - criando.desde) / 220);
-    for (const p of [a, b]) { // anel enchendo = quase lá
-      ctx.strokeStyle = '#7CFC9A'; ctx.lineWidth = 4;
-      ctx.beginPath(); ctx.arc(p.x, p.y, 22, -Math.PI / 2, -Math.PI / 2 + prog * Math.PI * 2); ctx.stroke();
+  // criação com UMA mão: junta polegar+indicador, ESTICA, a linha nasce
+  // entre as pontas acompanhando, e ao abrir bem/segurar ela FICA FIXA NO AR
+  for (const mao of maos) {
+    const est = mao.estado, d = mao.pinchDist;
+    const polegar = mao.pts[4], indicador = mao.pts[8];
+    const comp = dist(polegar, indicador);
+    if (est.fase === 'esperando') {
+      if (d < 0.52) { est.fase = 'fechado'; mostrarHint('🤏 isso! agora ESTICA o polegar pra longe do indicador', 3500); }
+    } else if (est.fase === 'fechado') {
+      if (d > 0.62) {
+        est.fase = 'esticando';
+        est.maxA = { ...polegar }; est.maxB = { ...indicador }; est.maxComp = comp;
+        est.ultComp = comp; est.ultMeio = { x: (polegar.x + indicador.x) / 2, y: (polegar.y + indicador.y) / 2 };
+        est.estavelDesde = agora;
+        mostrarHint('esticando… abre bem e segura um instante pra fixar no ar', 3500);
+      }
+    } else if (est.fase === 'esticando') {
+      if (comp > est.maxComp) { est.maxComp = comp; est.maxA = { ...polegar }; est.maxB = { ...indicador }; }
+      const meio = { x: (polegar.x + indicador.x) / 2, y: (polegar.y + indicador.y) / 2 };
+      if (Math.abs(comp - est.ultComp) > 4 || dist(meio, est.ultMeio) > 5) est.estavelDesde = agora;
+      est.ultComp = comp; est.ultMeio = meio;
+      // linha viva entre polegar e indicador, crescendo com o esticamento
+      ctx.lineCap = 'round';
+      ctx.strokeStyle = 'rgba(80,200,255,0.45)'; ctx.lineWidth = 12;
+      ctx.beginPath(); ctx.moveTo(polegar.x, polegar.y); ctx.lineTo(indicador.x, indicador.y); ctx.stroke();
+      ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 3.5;
+      ctx.beginPath(); ctx.moveTo(polegar.x, polegar.y); ctx.lineTo(indicador.x, indicador.y); ctx.stroke();
+      const prog = Math.min(1, (agora - est.estavelDesde) / 550);
+      if (comp > Math.min(W, H) * 0.18) { // anel enchendo = quase fixando
+        ctx.strokeStyle = '#7CFC9A'; ctx.lineWidth = 4;
+        ctx.beginPath(); ctx.arc(meio.x, meio.y, 20, -Math.PI / 2, -Math.PI / 2 + prog * Math.PI * 2); ctx.stroke();
+      }
+      const compMin = Math.min(W, H) * 0.18;
+      if (comp > compMin && prog >= 1) {
+        // abriu bem e segurou: fixa entre polegar e indicador
+        if (criarCorda(polegar, indicador, agora)) est.fase = 'esperando';
+        else est.estavelDesde = agora;
+      } else if (d < 0.52) {
+        // fechou de novo depois de esticar = soltou: fixa no maior esticamento
+        if (est.maxComp > Math.min(W, H) * 0.16) criarCorda(est.maxA, est.maxB, agora);
+        est.fase = 'fechado'; // já fica pronto pra esticar e criar outra
+      } else if (est.maxComp > compMin && comp < est.maxComp * 0.5) {
+        criarCorda(est.maxA, est.maxB, agora);
+        est.fase = 'esperando';
+      }
     }
-    if (prog >= 1) {
-      criarCorda(media(criando.A.slice(-6)), media(criando.B.slice(-6)), agora);
-      criando = null; criacaoArmada = false; // solta um pinch pra poder criar outra
-    }
-  } else {
-    criando = null;
-    if (pinches.length < 2) criacaoArmada = true;
-    if (pinches.length === 1 && cordas.length === 0) mostrarHint('🤏 isso! agora pinch na outra mão também', 2600);
   }
 
   tocarCordas(agora);
@@ -259,21 +281,23 @@ function mostrarHint(texto, ms) {
   clearTimeout(hintTimer);
   hintTimer = setTimeout(() => hintEl.classList.add('some'), ms || 5000);
 }
-mostrarHint('🤏 pinch polegar + indicador nas DUAS mãos pra criar a corda no ar', 9000);
+mostrarHint('🤏 junta polegar + indicador de UMA mão e ESTICA pra criar a linha no ar', 9000);
 apagarBtn.addEventListener('pointerdown', e => {
   e.stopPropagation();
   cordas.length = 0; apagarBtn.hidden = true;
-  mostrarHint('cordas apagadas — pinch nas duas mãos pra criar outra', 4000);
+  mostrarHint('linhas apagadas — junta e estica polegar + indicador pra criar outra', 4000);
 });
 
 // ---------- Demo sem câmera ----------
-function maoSimulada(cx, cy, escala, espelho, pinchAlvo, dedoAlvo) {
+const estadosDemo = [{ fase: 'esperando' }, { fase: 'esperando' }];
+function maoSimulada(idx, cx, cy, escala, espelho, polegarAlvo, indicadorAlvo) {
   const base = [[0,1.5],[-0.55,1.05],[-0.85,0.7],[-1.0,0.35],[-1.05,0.05],[-0.42,0.35],[-0.45,-0.25],[-0.46,-0.7],[-0.46,-1.05],[-0.14,0.3],[-0.14,-0.42],[-0.14,-0.92],[-0.14,-1.28],[0.14,0.32],[0.15,-0.34],[0.15,-0.8],[0.15,-1.12],[0.4,0.42],[0.44,-0.12],[0.46,-0.5],[0.47,-0.8]];
   const pts = base.map(([x, y]) => ({ x: cx + x * escala * espelho, y: cy + y * escala }));
-  let pinch = false;
-  if (pinchAlvo) { pinch = true; pts[4] = { ...pinchAlvo }; pts[8] = { x: pinchAlvo.x + 5, y: pinchAlvo.y + 4 }; }
-  if (dedoAlvo) pts[8] = { ...dedoAlvo };
-  return { pts, tamanho: escala * 1.2, pinch, pinchDist: pinch ? 0.1 : 0.9,
+  if (polegarAlvo) pts[4] = { ...polegarAlvo };
+  if (indicadorAlvo) pts[8] = { ...indicadorAlvo };
+  const tamanho = escala * 1.2;
+  const pinchDist = dist(pts[4], pts[8]) / tamanho;
+  return { pts, tamanho, pinch: pinchDist < 0.52, pinchDist, estado: estadosDemo[idx],
     pinchPt: { x: (pts[4].x + pts[8].x) / 2, y: (pts[4].y + pts[8].y) / 2 }, pulso: pts[0] };
 }
 function desenharFundoDemo() {
@@ -281,32 +305,38 @@ function desenharFundoDemo() {
   g.addColorStop(0, '#1a2436'); g.addColorStop(1, '#0b0f18');
   ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
   ctx.fillStyle = 'rgba(255,255,255,0.55)'; ctx.font = '600 15px system-ui'; ctx.textAlign = 'center';
-  ctx.fillText('modo demo — mãos simuladas', W / 2, 34);
+  ctx.fillText('modo demo — uma mão esticando polegar + indicador', W / 2, 34);
 }
 const suave = (a, b, t) => a + (b - a) * Math.max(0, Math.min(1, t));
+const mistura = (a, b, t) => ({ x: suave(a.x, b.x, t), y: suave(a.y, b.y, t) });
 function maosDemo(agora) {
   const t = (agora / 1000 + demoT0) % 12, esc = Math.min(W, H) * 0.17;
-  const A1 = { x: W * 0.26, y: H * 0.4 }, B1 = { x: W * 0.74, y: H * 0.4 };
-  const A2 = { x: W * 0.3, y: H * 0.68 }, B2 = { x: W * 0.7, y: H * 0.68 };
-  if (t < 1.4) { // pinch duplo cria a 1ª corda
-    return [maoSimulada(A1.x - esc * 0.4, A1.y + esc * 0.9, esc, 1, A1),
-            maoSimulada(B1.x + esc * 0.4, B1.y + esc * 0.9, esc, -1, B1)];
+  const junto1 = { x: W * 0.44, y: H * 0.42 };
+  const pol1 = { x: W * 0.24, y: H * 0.52 }, ind1 = { x: W * 0.62, y: H * 0.33 };
+  const junto2 = { x: W * 0.46, y: H * 0.74 };
+  const pol2 = { x: W * 0.28, y: H * 0.82 }, ind2 = { x: W * 0.66, y: H * 0.65 };
+  const criadora = (pol, ind) => maoSimulada(0, (pol.x + ind.x) / 2, Math.max(pol.y, ind.y) + esc * 0.55, esc, 1, pol, ind);
+  const ociosa = () => maoSimulada(1, W * 0.85, H * 0.85, esc, -1, null, null);
+  if (t < 0.9) return [criadora(junto1, { x: junto1.x + 6, y: junto1.y + 4 }), ociosa()]; // juntos
+  if (t < 2.3) { // ESTICANDO com uma mão: linha nasce e cresce
+    const k = (t - 0.9) / 1.4, e = k * k * (3 - 2 * k);
+    return [criadora(mistura(junto1, pol1, e), mistura(junto1, ind1, e)), ociosa()];
   }
-  if (t < 5) { // solta e toca a corda fixa com o indicador, vai e volta
-    const varre = Math.sin((t - 1.4) * 3.4);
-    const dedo = { x: W * (0.5 + 0.14 * Math.sin((t - 1.4) * 1.1)), y: H * 0.4 + varre * H * 0.13 };
-    return [maoSimulada(W * 0.16, H * 0.82, esc, 1, null),
-            maoSimulada(dedo.x + esc * 0.45, dedo.y + esc * 1.05, esc, -1, null, dedo)];
+  if (t < 3.2) return [criadora(pol1, ind1), ociosa()]; // segura: fixa no ar
+  if (t < 5.6) { // criadora sai aberta; outra mão toca a linha fixa
+    const dedo = { x: W * (0.43 + 0.1 * Math.sin((t - 3.2) * 1.2)), y: H * 0.42 + Math.sin((t - 3.2) * 3.6) * H * 0.14 };
+    return [maoSimulada(0, W * 0.14, H * 0.88, esc, 1, null, null),
+            maoSimulada(1, dedo.x + esc * 0.45, dedo.y + esc * 1.05, esc, -1, null, dedo)];
   }
-  if (t < 6.6) { // pinch duplo cria a 2ª corda, mais embaixo
-    return [maoSimulada(A2.x - esc * 0.4, A2.y + esc * 0.9, esc, 1, A2),
-            maoSimulada(B2.x + esc * 0.4, B2.y + esc * 0.9, esc, -1, B2)];
+  if (t < 6.4) return [criadora(junto2, { x: junto2.x + 6, y: junto2.y + 4 }), ociosa()]; // juntos de novo
+  if (t < 7.8) {
+    const k = (t - 6.4) / 1.4, e = k * k * (3 - 2 * k);
+    return [criadora(mistura(junto2, pol2, e), mistura(junto2, ind2, e)), ociosa()];
   }
-  // toca as duas cordas alternando
-  const varre = Math.sin((t - 6.6) * 3.2);
-  const dedo = { x: W * 0.5, y: H * 0.54 + varre * H * 0.2 };
-  return [maoSimulada(W * 0.16, H * 0.85, esc, 1, null),
-          maoSimulada(dedo.x + esc * 0.45, dedo.y + esc * 1.05, esc, -1, null, dedo)];
+  if (t < 8.7) return [criadora(pol2, ind2), ociosa()]; // fixa a 2ª
+  const dedo = { x: W * 0.45, y: H * 0.58 + Math.sin((t - 8.7) * 3.4) * H * 0.2 };
+  return [maoSimulada(0, W * 0.14, H * 0.9, esc, 1, null, null),
+          maoSimulada(1, dedo.x + esc * 0.45, dedo.y + esc * 1.05, esc, -1, null, dedo)];
 }
 
 // ---------- Câmera + IA ----------
@@ -368,9 +398,19 @@ function loop(agora) {
     try {
       const r = landmarker.detectForVideo(video, agora);
       if (r.landmarks && r.landmarks.length) {
-        maos = casarMaos(r.landmarks.map(raw => ({ raw, pulso: praTela(raw[0]) })));
+        const novas = casarMaos(r.landmarks.map(raw => ({ raw, pulso: praTela(raw[0]) })));
+        for (const velha of maos) // mão criadora sumiu esticando = soltou: fixa a linha
+          if (velha.estado.fase === 'esticando' && !novas.some(n => n.estado === velha.estado)
+              && velha.estado.maxComp > Math.min(W, H) * 0.16)
+            criarCorda(velha.estado.maxA, velha.estado.maxB, agora);
+        maos = novas;
         maosVistas = agora;
-      } else if (agora - maosVistas > 220) maos = [];
+      } else if (agora - maosVistas > 220) {
+        for (const velha of maos)
+          if (velha.estado.fase === 'esticando' && velha.estado.maxComp > Math.min(W, H) * 0.16)
+            criarCorda(velha.estado.maxA, velha.estado.maxB, agora);
+        maos = [];
+      }
     } catch (e) { /* frame perdido */ }
   }
   processar(agora);
